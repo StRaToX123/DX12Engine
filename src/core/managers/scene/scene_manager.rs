@@ -1,11 +1,17 @@
 use std::{
-    any::{TypeId, type_name}, collections::{HashMap, HashSet, LinkedList}, error::Error, fmt, panic::{AssertUnwindSafe, catch_unwind}, sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering}},
+    any::{TypeId, type_name},
+    collections::{HashMap, HashSet, LinkedList},
+    error::Error,
+    fmt,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use crate::{
-    core::components::{
-        Component, ComponentArena, ComponentArenaError, ComponentHandle, ComponentId,
-    },
+    core::components::Component,
     scene::{Object, ObjectId, SceneReadOnly},
 };
 
@@ -20,23 +26,18 @@ static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct ComponentId(u64);
 
-impl ComponentId 
-{
-    fn New() -> Self 
-    {
+impl ComponentId {
+    fn New() -> Self {
         Self(NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed))
     }
 
-    pub fn Value(self) -> u64 
-    {
+    pub fn Value(self) -> u64 {
         self.0
     }
 }
 
-impl fmt::Display for ComponentId 
-{
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result 
-    {
+impl fmt::Display for ComponentId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
     }
 }
