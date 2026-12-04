@@ -12,8 +12,10 @@ path = "lib.rs"
 non_snake_case = "allow"
 
 [dependencies]
+bst-rs = "0.1.0"
 btreemultimap = "0.1.1"
 indices = "0.3.6"
+multimap = "0.10.1"
 windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",

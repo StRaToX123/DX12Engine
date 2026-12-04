@@ -13,4 +13,7 @@ pub use memory_pool::{
     MemoryPoolManager, MemoryPoolManagerError, ComponentArenaStats, EntryHandle,
     ComponentMut, ComponentRef, DEFAULT_NUMBER_OF_ENTRIES_PER_BUCKET, ReadOnlyComponentHandle,
 };
-pub use threading::{BoxedThreadCommand, WorkerThread, ThreadCommand, ThreadManager};
+pub use threading::{
+    BoxedThreadCommand, OverwriteLatestCommand, SplittableWorkloadCommand, ThreadCommand,
+    ThreadCommandOverwriteLatest, ThreadCommandSplittableWorkload, ThreadManager, WorkerThread,
+};

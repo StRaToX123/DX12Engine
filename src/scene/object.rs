@@ -1,19 +1,27 @@
 use std::any::TypeId;
 
-use crate::core::components::{
-    Component, ComponentArena, ComponentArenaError, ComponentHandle, ComponentId, ComponentRef,
+use crate::{
+    core::{
+        components::{
+            Component, ComponentId, ComponentRef
+            },
+        },
+        scene::{
+            Object, ObjectId
+        },
 };
+                
 
 pub type ObjectId = usize;
 
 #[derive(Clone)]
-pub struct Object {
+pub struct Object 
+{
     id: Option<ObjectId>,
     tag: String,
     parent: Option<ObjectId>,
     children: Vec<ObjectId>,
     components: Vec<ComponentHandle>,
-    arena: ComponentArena,
 }
 
 impl Object {
@@ -28,7 +36,6 @@ impl Object {
             parent: None,
             children: Vec::new(),
             components: Vec::new(),
-            arena,
         }
     }
 
@@ -66,9 +73,8 @@ impl Object {
                 std::any::type_name::<T>(),
             ));
         }
-        let handle = self.arena.Insert(component);
-        self.components.push(handle.clone());
-        Ok(handle)
+        
+        
     }
 
     pub fn GetComponent<T: Component>(&self) -> Option<ComponentRef<'_, T>> {

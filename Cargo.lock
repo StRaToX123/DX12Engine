@@ -6,11 +6,19 @@ version = 4
 name = "DX12Engine"
 version = "0.1.0"
 dependencies = [
+ "bst-rs",
  "btreemultimap",
  "cc",
  "indices",
+ "multimap",
  "windows",
 ]
+
+[[package]]
+name = "bst-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d7bc7bc54c378a5279c03b7f3c3557fee3df3707f87f28d88d191b15f1a635a"
 
 [[package]]
 name = "btreemultimap"
@@ -42,6 +50,15 @@ name = "indices"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e125c680c3871dc195cfd3ff94a877a78f31d5e9c1a3a62cce82689ece14bf7"
+
+[[package]]
+name = "multimap"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "proc-macro2"

@@ -6,9 +6,6 @@ pub mod application;
 #[path = "src/core/mod.rs"]
 pub mod core;
 
-#[path = "src/game_thread.rs"]
-pub mod game_thread;
-
 #[path = "src/scene/mod.rs"]
 pub mod scene;
 

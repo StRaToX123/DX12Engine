@@ -1,42 +1,63 @@
 
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, SendError, Sender};
-use std::sync::{Arc, OnceLock};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SendError, Sender};
+use std::sync::{Arc, OnceLock, RwLock, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
+use btreemultimap::BTreeMultiMap;
 
 use super::{WorkerThread, ThreadCommand};
 
-struct ThreadRef
+struct WorkerRef
 {
-    commandReceiver: Receiver<Box<dyn ThreadCommand>>,
+    name: String,
     commandSender: Sender<Box<dyn ThreadCommand>>,
-    joinHandle: JoinHandle<()>
+    joinHandle: JoinHandle<()>,
 }
 
-impl ThreadRef
+impl WorkerRef
 {
-    fn New<T: WorkerThread + Send + 'static>(
+    fn New(
         name: &str,
-        commandReceiver: Receiver<Box<dyn ThreadCommand>>,
         commandSender: Sender<Box<dyn ThreadCommand>>,
         joinHandle: JoinHandle<()>,
     ) -> Self
     {
-        Self { commandReceiver, commandSender, joinHandle }
+        Self { name: name.to_string(), commandSender, joinHandle }
     }
 
     /// Drops every sender so each worker's `recv` loop ends, then blocks until all join.
     fn Shutdown(&mut self)
     {
         drop(self.commandSender.clone());
-        self.joinHandle.join().expect(format!("ThreadManager failed to join the thread {}", name).as_str());
+        self.joinHandle.join().expect(format!("ThreadManager failed to join the thread {}", self.name).as_str());
     }
 }
 
+pub type ThreadIndex = usize;
+
+/// A thread sync barrier is placed between each phase of command execution. This allows for commands to be executed in a specific order, and for commands to be executed in parallel within a phase.
+enum ThreadCommandExecutionPhase
+{
+    BeforeComponentUpdate = 100,
+    DuringComponentUpdate = 500,
+    AfterComponentUpdate = 750, 
+    ExecuteLast = 1000,
+}
+
+
+
+type WorkerThreadPoolIndex = usize;
+
+static NEXT_COMMAND_ID: AtomicU64 = AtomicU64::new(1);
+type ThreadCommandTypeId = std::any::TypeId;
+
 struct ThreadManagerInner
 {
-    workerThreadPool: Vec<ThreadRef>
+    workerThreadPool: Vec<WorkerRef>,
+    availableWorkersQueue: RwLock<VecDeque<WorkerThreadPoolIndex>>,
+    pendingCommandMap: RwLock<BTreeMultiMap<ThreadCommandExecutionPhase, Box<dyn ThreadCommand>>>
 }
 
 pub struct ThreadManager
@@ -46,7 +67,7 @@ pub struct ThreadManager
 
 impl ThreadManager
 {
-    pub fn Instance() -> &'static Self
+    pub fn Instance() -> &'static ThreadManager
     {
         static MANAGER: OnceLock<ThreadManager> = OnceLock::new();
         MANAGER.get_or_init(|| {
@@ -62,8 +83,8 @@ impl ThreadManager
 
             let threadManager = ThreadManager {
                 inner: Arc::new(ThreadManagerInner {
-                    workerThreadPool: || -> Vec<ThreadRef> {
-                        let mut thradRefs = Vec::with_capacity(workerThreadCount);
+                    workerThreadPool: || -> Vec<WorkerRef> {
+                        let mut threadsRefs = Vec::with_capacity(workerThreadCount);
                         for i in 0..workerThreadCount 
                         {
                             let name = format!("Worker Thread {}", i);
@@ -71,39 +92,58 @@ impl ThreadManager
                             let joinHandle = thread::Builder::new()
                                 .name(name.clone())
                                 .spawn(move || {
-                                    let workerThread = WorkerThread::New(commandReceiver);
+                                    let workerThread = WorkerThread::New(
+                                        name.clone(),
+                                        i,
+                                        commandReceiver,
+                                    );
+
                                     workerThread.Run();
                                 })
-                                .expect("ThreadManager failed to spawn the worker thread");
+                                .expect(format!("Thread Manager failed to spawn worker thread {}", name).as_str());
 
-                            thradRefs.push(ThreadRef::New(&name, commandReceiver, commandSender, joinHandle));
+                            threadsRefs.push(WorkerRef::New(
+                                &name,
+                                commandSender,
+                                joinHandle,
+                            ));
                         }
-
-                        thradRefs
+                    
+                        threadsRefs
                     }(),
+                    availableWorkersQueue: RwLock::new((0..workerThreadCount).collect()),
+                    pendingCommandMap: RwLock::new(HashMap::new()),
                 }),
             };
-            
+
             threadManager
         })
     }
 
-    /// Queues `command` on the next available game worker.
-    pub fn DispatchToGameThread(
-        &self,
-        command: Box<dyn ThreadCommand>,
-    ) -> Result<(), SendError<Box<dyn ThreadCommand>>>
+    pub fn GetNumberOfWorkerThreads(&self) -> usize
     {
-        self.inner.gameThreadPool.Dispatch(command)
+        self.inner.workerThreadPool.len()
     }
 
-    /// Queues `command` on the next available render worker.
-    pub fn DispatchToRenderThread(
-        &self,
-
-        command: Box<dyn ThreadCommand>,
-    ) -> Result<(), SendError<Box<dyn ThreadCommand>>>
+    pub fn ShutDown(&self)
     {
-        self.inner.renderThreadPool.Dispatch(command)
+        for threadRef in &self.inner.workerThreadPool
+        {
+            todo!("Make sure to distribute a shutdown command to all worker threads before joining them");
+            threadRef.Join();
+        }
+    }
+
+    pub(crate) fn GetMutPendingCommandMap(&self) -> RwLockWriteGuard<HashMap<ThreadCommandTypeId, Box<dyn ThreadCommand>>>
+    {
+        self.inner.pendingCommandMap.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Should be called once per frame.
+    /// Dispatches pending commands to the appropriate worker threads.
+    pub(crate) fn Update()
+    {
+
     }
 }

@@ -1,18 +1,18 @@
 use std::{
-    any::{TypeId, type_name},
-    collections::{HashMap, HashSet, LinkedList},
-    error::Error,
-    fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+    any::{TypeId, type_name}, collections::{HashMap, HashSet, LinkedList}, error::Error, fmt, panic::{AssertUnwindSafe, catch_unwind}, sync::{
+        Mutex, OnceLock, atomic::{AtomicU64, AtomicUsize, Ordering},
     },
+    multimap::MultiMap,
 };
 
+use multimap::MultiMap;
+
 use crate::{
-    core::components::Component,
-    scene::{Object, ObjectId, SceneReadOnly},
+    core::{
+        components::Component,
+        managers::memory_pool::{MemoryPoolManager, EntryHandle},
+    },
+    scene::{Object, ObjectId},
 };
 
 use super::alter_scene_command::{
@@ -20,37 +20,35 @@ use super::alter_scene_command::{
     SceneCommandResource, StructuralSceneCommand,
 };
 
-pub(crate) type GameArenaChunk = (u64, f32, ComponentArena, Vec<ComponentHandle>);
+static NEXT_COMPONENT_ID: AtomicUsize = AtomicUsize::new(1);
 
-static NEXT_COMPONENT_ID: AtomicU64 = AtomicU64::new(1);
+#[derive(Hash, Eq, PartialEq, Clone, Copy)]
+pub struct ComponentHandle
+{
+    sceneManagerComponentMapId: usize
+}
 
-pub struct ComponentId(u64);
-
-impl ComponentId {
-    fn New() -> Self {
-        Self(NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed))
-    }
-
-    pub fn Value(self) -> u64 {
-        self.0
+impl ComponentHandle 
+{
+    fn New() -> Self 
+    {
+        Self { 
+            sceneManagerComponentMapId: NEXT_COMPONENT_ID.fetch_add(1, Ordering::Relaxed) 
+        }
     }
 }
 
-impl fmt::Display for ComponentId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-struct PendingComponent {
+struct PendingComponent 
+{
     objectId: ObjectId,
     handle: ComponentHandle,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum SceneError {
+pub enum SceneError 
+{
     ObjectNotFound(ObjectId),
-    ComponentNotFound(ComponentId),
+    ComponentNotFound(ComponentHandle),
     ComponentTypeAlreadyExists {
         objectId: ObjectId,
         componentType: &'static str,
@@ -60,7 +58,7 @@ pub enum SceneError {
         actual: &'static str,
     },
     ObjectPendingDeletion(ObjectId),
-    ComponentPendingDeletion(ComponentId),
+    ComponentPendingDeletion(ComponentHandle),
     CannotParentObjectToItself,
     ParentingWouldCreateCycle,
     FrameAlreadyBeingProcessed(u64),
@@ -73,7 +71,6 @@ pub enum SceneError {
     },
     FrameIncomplete(usize),
     PublishedSceneNotFound(u64),
-    ComponentArena(ComponentArenaError),
 }
 
 impl fmt::Display for SceneError {
@@ -141,86 +138,82 @@ impl fmt::Display for SceneError {
 
 impl Error for SceneError {}
 
-impl From<ComponentArenaError> for SceneError {
-    fn from(error: ComponentArenaError) -> Self {
-        Self::ComponentArena(error)
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum SceneVersionState {
-    Processing,
-    Published,
+enum ESceneVersionState 
+{
+    GameThreadsProcessing,
+    RenderThreadsProcessing,
+    Complete
 }
 
-struct SceneVersion {
+struct SceneVersion 
+{
     frameIndex: u64,
     deltaSeconds: f32,
-    objects: Vec<Option<Object>>,
+    objects: MultiMap<ObjectId, EntryHandle>,
     roots: Vec<ObjectId>,
-    componentLocations: HashMap<ComponentId, (ObjectId, usize)>,
-    state: SceneVersionState,
-    frameStarted: bool,
-    expectedGameThreads: usize,
-    completedGameThreads: Vec<bool>,
+    components: MultiMap<ComponentHandle, EntryHandle>,
+    state: ESceneVersionState,
     commandBundles: Vec<Vec<AlterSceneCommandBundle>>,
-    alteredComponents: HashSet<ComponentId>,
-    readOnly: Option<SceneReadOnly>,
-    renderCompleted: bool,
+    alteredComponents: HashSet<ComponentHandle>,
 }
 
-impl SceneVersion {
-    fn New(frameIndex: u64) -> Self {
+impl SceneVersion 
+{
+    fn New(frameIndex: u64) -> Self 
+    {
         Self {
             frameIndex,
             deltaSeconds: 0.0,
             objects: Vec::new(),
             roots: Vec::new(),
-            componentLocations: HashMap::new(),
-            state: SceneVersionState::Processing,
-            frameStarted: false,
-            expectedGameThreads: 0,
-            completedGameThreads: Vec::new(),
+            components: MultiMap::new(),
+            state: ESceneVersionState::GameThreadsProcessing,
             commandBundles: Vec::new(),
             alteredComponents: HashSet::new(),
-            readOnly: None,
-            renderCompleted: false,
         }
     }
 
-    fn CloneForNextFrame(&self, frameIndex: u64) -> Self {
+    fn CloneForNextFrame(&self, frameIndex: u64) -> Self 
+    {
         Self {
             frameIndex,
             deltaSeconds: 0.0,
             objects: self.objects.clone(),
             roots: self.roots.clone(),
-            componentLocations: self.componentLocations.clone(),
-            state: SceneVersionState::Processing,
-            frameStarted: false,
-            expectedGameThreads: 0,
-            completedGameThreads: Vec::new(),
+            components: self.components.clone(),
+            state: ESceneVersionState::GameThreadsProcessing,
             commandBundles: Vec::new(),
             alteredComponents: HashSet::new(),
-            readOnly: None,
-            renderCompleted: false,
         }
+    }
+}
+
+impl fmt::Display for SceneReadOnly {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "read-only scene {} ({} objects, {:.3} ms)",
+            self.data.frameIndex,
+            self.data.objects.len(),
+            self.data.deltaSeconds * 1_000.0
+        )
     }
 }
 
 /// Owns scene versions and the alter-scene command buffer. The list front is
 /// rendered read-only state and its back is always the game-side processing tail.
 pub struct SceneManager {
-    scenes: LinkedList<SceneVersion>,
+    scenes: LinkedList<Arc<SceneVersion>>,
     nextFrameIndex: u64,
     nextObjectId: ObjectId,
-    arena: ComponentArena,
     latestPublished: Option<SceneReadOnly>,
     alterSceneCommands: AlterSceneCommandBuffer,
     pendingObjects: HashMap<ObjectId, Object>,
-    pendingComponents: HashMap<ComponentId, PendingComponent>,
-    pendingComponentTypes: HashMap<(ObjectId, TypeId), ComponentId>,
+    pendingComponents: HashMap<ComponentHandle, PendingComponent>,
+    pendingComponentTypes: HashMap<(ObjectId, TypeId), ComponentHandle>,
     pendingDeleteObjects: HashSet<ObjectId>,
-    pendingDeleteComponents: HashSet<ComponentId>,
+    pendingDeleteComponents: HashSet<ComponentHandle>,
 }
 
 impl Default for SceneManager {
@@ -260,7 +253,7 @@ impl SceneManager {
     pub fn CurrentFrameIndex(&self) -> Option<u64> {
         self.scenes
             .back()
-            .filter(|scene| scene.state == SceneVersionState::Processing && scene.frameStarted)
+            .filter(|scene| scene.state == ESceneVersionState::GameThreadsProcessing && scene.frameStarted)
             .map(|scene| scene.frameIndex)
     }
 
@@ -309,7 +302,7 @@ impl SceneManager {
         &mut self,
         objectId: ObjectId,
         component: T,
-    ) -> Result<ComponentId, SceneError> {
+    ) -> Result<ComponentHandle, SceneError> {
         self.ValidateObjectForCommand(objectId)?;
         let typeId = TypeId::of::<T>();
         if self.ObjectHasComponentType(objectId, typeId)
@@ -341,7 +334,7 @@ impl SceneManager {
         &mut self,
         objectId: ObjectId,
         component: T,
-    ) -> Result<ComponentId, SceneError> {
+    ) -> Result<ComponentHandle, SceneError> {
         self.CreateComponent(objectId, component)
     }
 
@@ -359,7 +352,7 @@ impl SceneManager {
         Ok(())
     }
 
-    pub fn DeleteComponent(&mut self, componentId: ComponentId) -> Result<(), SceneError> {
+    pub fn DeleteComponent(&mut self, componentId: ComponentHandle) -> Result<(), SceneError> {
         let (objectId, _, _) = self.ComponentDescription(componentId)?;
         if self.pendingDeleteObjects.contains(&objectId) {
             return Err(SceneError::ObjectPendingDeletion(objectId));
@@ -379,7 +372,7 @@ impl SceneManager {
 
     pub fn AlterComponentField<T, V>(
         &mut self,
-        componentId: ComponentId,
+        componentId: ComponentHandle,
         setter: fn(&mut T, V),
         value: V,
     ) -> Result<(), SceneError>
@@ -483,7 +476,7 @@ impl SceneManager {
         let frameIndex = self
             .scenes
             .back()
-            .filter(|scene| scene.state == SceneVersionState::Processing)
+            .filter(|scene| scene.state == ESceneVersionState::GameThreadsProcessing)
             .ok_or(SceneError::NoFrameBeingProcessed)?
             .frameIndex;
         if self
@@ -505,7 +498,7 @@ impl SceneManager {
         let scene = self
             .scenes
             .back_mut()
-            .filter(|scene| scene.state == SceneVersionState::Processing)
+            .filter(|scene| scene.state == ESceneVersionState::GameThreadsProcessing)
             .ok_or(SceneError::NoFrameBeingProcessed)?;
         scene.deltaSeconds = deltaSeconds;
         scene.frameStarted = true;
@@ -663,8 +656,8 @@ impl SceneManager {
     pub(crate) fn AlteredComponents(
         &self,
         frameIndex: u64,
-        componentIds: impl IntoIterator<Item = ComponentId>,
-    ) -> Result<HashSet<ComponentId>, SceneError> {
+        componentIds: impl IntoIterator<Item = ComponentHandle>,
+    ) -> Result<HashSet<ComponentHandle>, SceneError> {
         self.ValidateFrameIndex(frameIndex)?;
         let scene = self
             .scenes
@@ -717,7 +710,7 @@ impl SceneManager {
                 scene.deltaSeconds,
                 scene.objects.iter().filter_map(Option::as_ref),
             )?;
-            scene.state = SceneVersionState::Published;
+            scene.state = ESceneVersionState::RenderThreadsProcessing;
             scene.frameStarted = false;
             scene.readOnly = Some(readOnly.clone());
             scene.renderCompleted = false;
@@ -735,7 +728,7 @@ impl SceneManager {
         self.scenes
             .iter()
             .find(|scene| {
-                scene.frameIndex == frameIndex && scene.state == SceneVersionState::Published
+                scene.frameIndex == frameIndex && scene.state == ESceneVersionState::RenderThreadsProcessing
             })
             .and_then(|scene| scene.readOnly.clone())
     }
@@ -743,7 +736,7 @@ impl SceneManager {
     pub fn InFlightPublishedScenes(&self) -> Vec<u64> {
         self.scenes
             .iter()
-            .filter(|scene| scene.state == SceneVersionState::Published && !scene.renderCompleted)
+            .filter(|scene| scene.state == ESceneVersionState::RenderThreadsProcessing && !scene.renderCompleted)
             .map(|scene| scene.frameIndex)
             .collect()
     }
@@ -753,7 +746,7 @@ impl SceneManager {
             .scenes
             .iter_mut()
             .find(|scene| {
-                scene.frameIndex == frameIndex && scene.state == SceneVersionState::Published
+                scene.frameIndex == frameIndex && scene.state == ESceneVersionState::RenderThreadsProcessing
             })
             .ok_or(SceneError::PublishedSceneNotFound(frameIndex))?;
         scene.renderCompleted = true;
@@ -781,7 +774,7 @@ impl SceneManager {
         Ok(())
     }
 
-    fn ApplyCreateComponent(&mut self, componentId: ComponentId) -> Result<(), SceneError> {
+    fn ApplyCreateComponent(&mut self, componentId: ComponentHandle) -> Result<(), SceneError> {
         let pending = self
             .pendingComponents
             .remove(&componentId)
@@ -825,7 +818,7 @@ impl SceneManager {
         Ok(())
     }
 
-    fn ApplyDeleteComponent(&mut self, componentId: ComponentId) -> Result<(), SceneError> {
+    fn ApplyDeleteComponent(&mut self, componentId: ComponentHandle) -> Result<(), SceneError> {
         self.pendingDeleteComponents.remove(&componentId);
         let scene = self.scenes.back_mut().expect("a processing scene exists");
         let (objectId, _) = scene
@@ -953,7 +946,7 @@ impl SceneManager {
 
     fn ComponentDescription(
         &self,
-        componentId: ComponentId,
+        componentId: ComponentHandle,
     ) -> Result<(ObjectId, TypeId, &'static str), SceneError> {
         if let Some(pending) = self.pendingComponents.get(&componentId) {
             return Ok((
@@ -978,7 +971,7 @@ impl SceneManager {
             .ProcessingTail()
             .ok_or(SceneError::ComponentNotFound(componentId))?;
         let (objectId, _) = scene
-            .componentLocations
+            .components
             .get(&componentId)
             .copied()
             .ok_or(SceneError::ComponentNotFound(componentId))?;
@@ -990,7 +983,7 @@ impl SceneManager {
         Ok((objectId, handle.TypeId(), handle.TypeName()))
     }
 
-    fn ComponentIdsForObject(&self, objectId: ObjectId) -> Vec<ComponentId> {
+    fn ComponentIdsForObject(&self, objectId: ObjectId) -> Vec<ComponentHandle> {
         let mut componentIds = self
             .pendingObjects
             .get(&objectId)
@@ -1016,9 +1009,9 @@ impl SceneManager {
         componentIds
     }
 
-    fn CurrentComponentHandle(&self, componentId: ComponentId) -> Option<ComponentHandle> {
+    fn CurrentComponentHandle(&self, componentId: ComponentHandle) -> Option<ComponentHandle> {
         let scene = self.ProcessingTail()?;
-        let (objectId, _) = scene.componentLocations.get(&componentId).copied()?;
+        let (objectId, _) = scene.components.get(&componentId).copied()?;
         scene.objects[objectId]
             .as_ref()?
             .ComponentById(componentId)
@@ -1046,7 +1039,7 @@ impl SceneManager {
     fn ProcessingTail(&self) -> Option<&SceneVersion> {
         self.scenes
             .back()
-            .filter(|scene| scene.state == SceneVersionState::Processing)
+            .filter(|scene| scene.state == ESceneVersionState::GameThreadsProcessing)
     }
 
     fn ProcessingFrame(
@@ -1072,7 +1065,7 @@ impl SceneManager {
         let scene = self
             .scenes
             .back_mut()
-            .filter(|scene| scene.state == SceneVersionState::Processing && scene.frameStarted)
+            .filter(|scene| scene.state == ESceneVersionState::GameThreadsProcessing && scene.frameStarted)
             .ok_or(SceneError::NoFrameBeingProcessed)?;
         if gameThreadCount != scene.expectedGameThreads || threadIndex >= gameThreadCount {
             return Err(SceneError::GameThreadConfigurationMismatch);
@@ -1098,7 +1091,7 @@ impl SceneManager {
     fn PruneRenderedScenes(&mut self) {
         while self.scenes.len() > 1
             && self.scenes.front().is_some_and(|scene| {
-                scene.state == SceneVersionState::Published && scene.renderCompleted
+                scene.state == ESceneVersionState::RenderThreadsProcessing && scene.renderCompleted
             })
         {
             self.scenes.pop_front();
